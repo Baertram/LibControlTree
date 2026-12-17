@@ -17,7 +17,7 @@
         </Label>
 
         <!-- TODO: do I need HIGH tier here? -->
-		<TopLevelControl name="LibControlTree_TLC" excludeFromResizeToFitExtents="true" tier="HIGH" hidden="true">
+		<TopLevelControl name="LibControlTree_TLC" excludeFromResizeToFitExtents="true" tier="HIGH" hidden="true" movable="true" mouseEnabled="true">
             <Anchor point="LEFT" offsetX="100" />
             <Dimensions x="400" y="600" />
             <Controls>

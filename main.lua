@@ -1,3 +1,4 @@
+local lib = {}
 --local df = function(...) end
 
 local CONTROL_TYPE_NAMES = {
@@ -30,26 +31,50 @@ local CONTROL_TYPE_NAMES = {
 local addonName = 'LibControlTree'
 local EVENT_NAMESPACE = addonName
 
-local CONTROL = LibControlTree_TLC
-local HIGHLIGHT_CONTROL = LibControlTreeHighlight
-local CONTROL_HIGHLIGHT_CONTROL = LibControlTreeControlHighlight
-local CONTROLNAME_CONTROL = LibControlTree_TLCControlName
+local sv
+
+local LibControlTree_TLC              = LibControlTree_TLC
+local HIGHLIGHT_CONTROL               = LibControlTreeHighlight
+local CONTROL_HIGHLIGHT_CONTROL       = LibControlTreeControlHighlight
+local CONTROL_LISTING_SCROLLABLE_LIST = LibControlTree_TLC:GetNamedChild("ListingScrollableList")
+local CONTROLNAME_CONTROL             = LibControlTree_TLC:GetNamedChild("ControlName")
+local CONTROL_KEYBIND                 = LibControlTree_TLC:GetNamedChild("Keybind")
+local CONTROL_KEYBIND_LABEL           = CONTROL_KEYBIND:GetNamedChild("Label")
 
 local CONTROL_TREE_ROWS
 
+local previousMOCTLC
+local controlToOpen
+local CURRENT_TREE
 
+--Libraries
+local libSurfaceTools = LibSurfaceTools
+
+
+--Contains string patterns of control names that should not highlight once mouse is moved over their control in the tree
+local CONTROL_HIGHLIGHT_SUPPRESSED = {
+    --Controls using fixed names:
+    ['ZgooFrame'] = true,
+    ['ZgooEventTracker'] = true,
+    ['LibControlTree_TLC'] = true,
+    ['tbugGlobalInspector'] = true,
+    --Controls using patterns:
+    ['^tbugTabWindow%d+$'] = true,
+}
+
+-- ----------------------------------------------------------------------------
 local registry = {}
 local function _setKeybind(labelText, source)
-    LibControlTree_TLCKeybind:SetHidden(false)
+    CONTROL_KEYBIND:SetHidden(false)
     -- LibControlTree_TLCKeybindLabel:SetText(('Build tree for %s'):format(control:GetName()))
-    LibControlTree_TLCKeybindLabel:SetText(labelText)
+    CONTROL_KEYBIND_LABEL:SetText(labelText)
     registry[source] = true
 end
 
 local function _hideKeybind(source)
     if not registry[source] then return end
 
-    LibControlTree_TLCKeybind:SetHidden(true)
+    CONTROL_KEYBIND:SetHidden(true)
     registry[source] = nil
 end
 
@@ -73,7 +98,6 @@ local function _getNameWithoutParentPrefix(control)
     end
 end
 
-local CURRENT_TREE
 local function BuildTree(control)
     if not control then return end
 
@@ -98,16 +122,30 @@ local function BuildTree(control)
     return branch
 end
 
-local WHITELIST = {
-    ['ZgooFrame'] = true,
-    ['ZgooEventTracker'] = true,
-    ['tbugTabWindow1'] = true,
-    ['LibControlTree_TLC'] = true,
-}
+local function IsControlHighlightSuppressed(control)
+    local name = control and control:GetName()
+    if not name or name == "" then
+        return false
+    end
+
+    -- 1. Direct name match
+    if CONTROL_HIGHLIGHT_SUPPRESSED[name] then
+        return true
+    end
+
+    -- 2. Pattern-match
+    for pattern in pairs(CONTROL_HIGHLIGHT_SUPPRESSED) do
+        if pattern:find("^[%^%%]") or pattern:find("%%") then
+            if name:find(pattern) then
+                return true
+            end
+        end
+    end
+
+    return false
+end
 
 -- ----------------------------------------------------------------------------
-
-local LIST_CONTROL = LibControlTree_TLCListingScrollableList
 
 local function _shallowCopy(original)
     local copy = {}
@@ -122,6 +160,8 @@ local function _clearNumericallyIndexedTableStartingFrom(tbl, startIndex)
         tbl[i] = nil
     end
 end
+
+-- ----------------------------------------------------------------------------
 
 local BRANCH = 1
 local UNUSED = 2
@@ -138,7 +178,7 @@ local function Update()
 
     local updateStart = GetGameTimeSeconds()
 
-    local control = LIST_CONTROL
+    local control = CONTROL_LISTING_SCROLLABLE_LIST
     local dataList = ZO_ScrollList_GetDataList(control)
 
     ZO_ScrollList_Clear(control)
@@ -304,7 +344,7 @@ local function CreateScrollListDataType()
         --     navigation:SetTexture('LibControlTree/nav2.dds')
         -- end
 
-        local dataList = ZO_ScrollList_GetDataList(scrollList)
+        --local dataList = ZO_ScrollList_GetDataList(scrollList)
         local index = rowControl.index
 
         -- d(dataList)
@@ -313,12 +353,14 @@ local function CreateScrollListDataType()
         rowControl:SetHandler('OnMouseDown', function(control, button, ctrl, alt, shift, command)
             if button == MOUSE_BUTTON_INDEX_LEFT then
                 if not ctrl then return end
+                local nodeCtrl = node._control
 
-                -- Zgoo:Main(nil, 1, node._control)
-
-                TBUG.doOpenNewInspector = false
-                TBUG.inspectResults('MOC', {}, nil, node._control, true, node._control)
-
+                if TBUG then
+                    TBUG.doOpenNewInspector = false
+                    TBUG.inspectResults('MOC', {}, nil, nodeCtrl, true, nodeCtrl)
+                elseif ZGOO then
+                    Zgoo:Main(nil, 1, nodeCtrl)
+                end
             else
             --     -- rowControl:SetHandler('OnMouseDown', ShowRMBMenu)
             --     ShowRMBMenu(control, button)
@@ -336,7 +378,7 @@ local function CreateScrollListDataType()
         end
     end
 
-	local control = LIST_CONTROL
+	local control = CONTROL_LISTING_SCROLLABLE_LIST
 	local typeId = 1
 	local templateName = 'LibControlTree_RowTemplate'
 	local height = 32
@@ -355,7 +397,7 @@ local function CreateScrollListDataType()
 
     -- have to keep them to scroll relative to these offsets
     local offsetX, offsetY = -4, 0
-    CONTROL_TREE_ROWS = LibSurfaceTools.Tools.RigidGrid(GetControl(LIST_CONTROL, 'Contents'), nil, 25, 32)
+    CONTROL_TREE_ROWS = libSurfaceTools.Tools.RigidGrid(GetControl(CONTROL_LISTING_SCROLLABLE_LIST, 'Contents'), nil, 25, 32)
         :SetOffsets(offsetX, offsetY)
         :SetTexture('LibControlTree/textures/tree.dds', 2, 2)
 
@@ -365,102 +407,167 @@ local function CreateScrollListDataType()
 end
 
 -- ----------------------------------------------------------------------------
+local wasInitialized = false
+local function checkInitDone()
+    if wasInitialized then return end
 
-local function DisplayTreeFor(control)
+    CreateScrollListDataType()
+    wasInitialized = true
+    lib.initialized = wasInitialized
+end
+
+local function DisplayTreeFor(controlOrControlName)
+    local control = (type(controlOrControlName) == "string" and GetControl(controlOrControlName)) or controlOrControlName
+    if control == nil then return end
+
+    checkInitDone()
+
     local tree = BuildTree(control)
 
     -- Zgoo:Main(nil, 1, tree)
 
     CURRENT_TREE = tree
-    GLOBAL_TREE = CURRENT_TREE
+    lib.CurrentTree = CURRENT_TREE
 
     Update()
 end
-GLOBAL_DISPLAY_TREE_FOR = DisplayTreeFor
+--GLOBAL_DISPLAY_TREE_FOR = DisplayTreeFor
+
+
+local function handleHighlight()
+    local MOcontrolTLC = moc() --WINDOW_MANAGER:GetMouseOverControl()
+
+    -- followTheMouse(CONTROLNAME_CONTROL)
+
+    -- TODO: !!! REFACTOR LOGIC
+
+    if MOcontrolTLC == GuiRoot then
+        previousMOCTLC = GuiRoot
+        HIGHLIGHT_CONTROL:SetHidden(true)
+
+        -- CONTROLNAME_CONTROL:SetHidden(true)
+        _hideKeybind('update')
+
+        controlToOpen = nil
+        lib.ControlToOpen = nil
+        return
+    end
+
+    if MOcontrolTLC == previousMOCTLC then return end
+    previousMOCTLC = MOcontrolTLC
+
+    while MOcontrolTLC:GetType() ~= CT_TOPLEVELCONTROL do
+        MOcontrolTLC = MOcontrolTLC:GetParent()
+    end
+
+    if IsControlHighlightSuppressed(MOcontrolTLC) then
+        HIGHLIGHT_CONTROL:SetHidden(true)
+
+        -- CONTROLNAME_CONTROL:SetHidden(true)
+        _hideKeybind('update')
+
+        controlToOpen = nil
+        lib.ControlToOpen = nil
+        return
+    end
+
+    controlToOpen = MOcontrolTLC
+    lib.ControlToOpen = controlToOpen
+    HIGHLIGHT_CONTROL:SetParent(MOcontrolTLC)  -- TODO: do I need this?
+    HIGHLIGHT_CONTROL:SetAnchorFill(MOcontrolTLC)
+    HIGHLIGHT_CONTROL:SetHidden(false)
+
+    -- CONTROLNAME_CONTROL:SetText(control:GetName())
+    -- CONTROLNAME_CONTROL:SetHidden(false)
+    _setKeybind(MOcontrolTLC:GetName(), 'update')
+end
+
+local function GlobalMouseClick(_, button, ctrl, alt, shift, command)
+    -- df('MB: %s, ctrl: %s', tostring(button), tostring(ctrl))
+    if button ~= MOUSE_BUTTON_INDEX_LEFT or not ctrl then return end
+    if controlToOpen then DisplayTreeFor(controlToOpen) end
+end
+
+local function ShowHideUI(doShow)
+    if doShow then
+        LibControlTree_TLC:SetHidden(false)
+        LibControlTree_TLC:ClearAnchors()
+        LibControlTree_TLC:SetAnchor(TOPLEFT, GuiRoot, TOPLEFT, sv.posX, sv.posY)
+        LibControlTree_TLC:SetMovable(true)
+        LibControlTree_TLC:SetMouseEnabled(true)
+        EVENT_MANAGER:RegisterForUpdate(EVENT_NAMESPACE, 0, handleHighlight)
+        EVENT_MANAGER:RegisterForEvent(EVENT_NAMESPACE, EVENT_GLOBAL_MOUSE_UP, GlobalMouseClick)
+    else
+        EVENT_MANAGER:UnregisterForUpdate(EVENT_NAMESPACE)
+        EVENT_MANAGER:UnregisterForEvent(EVENT_NAMESPACE, EVENT_GLOBAL_MOUSE_UP)
+        HIGHLIGHT_CONTROL:SetHidden(true)
+        LibControlTree_TLC:SetMovable(false)
+        LibControlTree_TLC:SetMouseEnabled(false)
+        LibControlTree_TLC:SetHidden(true)
+    end
+end
+
+local function Toggle(controlOrControlName, overrideHidden)
+    local hidden = overrideHidden
+    if hidden == nil then hidden = LibControlTree_TLC:IsHidden() end
+    if hidden then
+        ShowHideUI(true)
+        DisplayTreeFor(controlOrControlName)
+    else
+        ShowHideUI(false)
+    end
+end
+
+local function RegisterSlashCommands()
+    SLASH_COMMANDS['/ctrltreem'] = function()
+        zo_callLater(function()
+            Toggle(moc(), true)
+        end, 1) --Open next frame so chat input has closed and mouse is not above the chat
+    end
+    SLASH_COMMANDS['/ctrltree']  = function() Toggle() end
+end
 
 local function OnAddonLoaded(_, addonName_)
     if addonName_ ~= addonName then return end
     EVENT_MANAGER:UnregisterForEvent(EVENT_NAMESPACE, EVENT_ADD_ON_LOADED)
 
-    local previousMOCTLC
-    local controlToOpen
+    sv = ZO_SavedVars:NewAccountWide(EVENT_NAMESPACE .. "_SV", 1, "Settings", { posX = 100, posY = 200 }, GetWorldName(), "AllAccountsTheSame")
 
-    local function MouseClick(_, button, ctrl, alt, shift, command)
-        -- df('MB: %s, ctrl: %s', tostring(button), tostring(ctrl))
-        if button ~= MOUSE_BUTTON_INDEX_LEFT or not ctrl then return end
 
-        if controlToOpen then DisplayTreeFor(controlToOpen) end
-    end
-
-    SLASH_COMMANDS['/ctrltreem'] = function() MouseClick(nil, MOUSE_BUTTON_INDEX_LEFT, controlToOpen) end
-
-    EVENT_MANAGER:RegisterForEvent(EVENT_NAMESPACE, EVENT_GLOBAL_MOUSE_UP, MouseClick)
-
-    local function handleHighlight()
-        local controlTLC = WINDOW_MANAGER:GetMouseOverControl()
-
-        -- followTheMouse(CONTROLNAME_CONTROL)
-
-        -- TODO: !!! REFACTOR LOGIC
-
-        if controlTLC == GuiRoot then
-            previousMOCTLC = GuiRoot
-            HIGHLIGHT_CONTROL:SetHidden(true)
-
-            -- CONTROLNAME_CONTROL:SetHidden(true)
-            _hideKeybind('update')
-
-            controlToOpen = nil
-            return
-        end
-
-        if controlTLC == previousMOCTLC then return end
-        previousMOCTLC = controlTLC
-
-        while controlTLC:GetType() ~= CT_TOPLEVELCONTROL do
-            controlTLC = controlTLC:GetParent()
-        end
-
-        if WHITELIST[controlTLC:GetName()] then
-            HIGHLIGHT_CONTROL:SetHidden(true)
-
-            -- CONTROLNAME_CONTROL:SetHidden(true)
-            _hideKeybind('update')
-
-            controlToOpen = nil
-            return
-        end
-
-        controlToOpen = controlTLC
-        HIGHLIGHT_CONTROL:SetParent(controlTLC)  -- TODO: do I need this?
-        HIGHLIGHT_CONTROL:SetAnchorFill(controlTLC)
-        HIGHLIGHT_CONTROL:SetHidden(false)
-
-        -- CONTROLNAME_CONTROL:SetText(control:GetName())
-        -- CONTROLNAME_CONTROL:SetHidden(false)
-        _setKeybind(controlTLC:GetName(), 'update')
-    end
-
+    LibControlTree_TLC:SetHandler("OnMoveStop", function()
+        sv.posX = LibControlTree_TLC:GetLeft()
+        sv.posY = LibControlTree_TLC:GetTop()
+    end)
     -- EVENT_MANAGER:RegisterForUpdate(EVENT_NAMESPACE, 0, handleHighlight)
-
-    CreateScrollListDataType()
-
-    SLASH_COMMANDS['/ctrltree'] = function()
-        local hidden = CONTROL:IsHidden()
-
-        CONTROL:SetHidden(not hidden)
-
-        if hidden then
-            EVENT_MANAGER:RegisterForUpdate(EVENT_NAMESPACE, 0, handleHighlight)
-        else
-            EVENT_MANAGER:UnregisterForUpdate(EVENT_NAMESPACE)
-            HIGHLIGHT_CONTROL:SetHidden(true)
-        end
-    end
+    RegisterSlashCommands()
 end
 
+-- ----------------------------------------------------------------------------
+--API functions
+function lib.IsUIHidden()
+    return LibControlTree_TLC:IsHidden()
+end
 
+function lib.Show(controlOrControlName)
+    ShowHideUI(true)
+    DisplayTreeFor(controlOrControlName)
+end
+
+function lib.Hide()
+    ShowHideUI(false)
+end
+
+function lib.Toggle(controlOrControlName)
+    Toggle(controlOrControlName)
+end
+
+-- ----------------------------------------------------------------------------
+--Global variable: LibControlTree
+_G[addonName] = lib
+
+-- ----------------------------------------------------------------------------
 EVENT_MANAGER:RegisterForEvent(EVENT_NAMESPACE, EVENT_ADD_ON_LOADED, OnAddonLoaded)
+
 
 -- TODO: update if control got update (hidden -> visible)
 -- TODO: draw tree
