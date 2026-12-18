@@ -1,0 +1,10 @@
+{
+    "Lua.diagnostics.globals": [
+        "LibSurfaceTools",
+        "ControlTreeViewer_TLC",
+        "ControlTreeViewerHighlight",
+        "ControlTreeViewerControlHighlight",
+        "TBUG",
+        "Zgoo",
+    ],
+}

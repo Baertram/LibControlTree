@@ -1,4 +1,4 @@
-# LibControlTree
+# ControlTreeViewer
 
 Simple tool to examine controls structure (tree) 🌳
 
